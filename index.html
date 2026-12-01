@@ -37,18 +37,25 @@
         </div>
         <div class="chat-messages" id="chat-messages" aria-live="polite" aria-label="Missatges"></div>
         <form class="chat-input-area" id="chat-form">
-          <textarea
-            class="chat-input"
-            id="chat-input"
-            rows="1"
-            placeholder="Escriu un missatge..."
-            aria-label="El teu missatge"
-            autocomplete="off"
-            required
-          ></textarea>
-          <button class="send-btn" type="submit" aria-label="Enviar missatge">
-            <span aria-hidden="true">➤</span>
-          </button>
+          <div class="chat-input-toolbar">
+            <button class="reasoning-toggle" id="reasoning-toggle" type="button" aria-pressed="true" title="Desactiva el raonament">
+              Raonament: activat
+            </button>
+          </div>
+          <div class="chat-input-row">
+            <textarea
+              class="chat-input"
+              id="chat-input"
+              rows="1"
+              placeholder="Escriu un missatge..."
+              aria-label="El teu missatge"
+              autocomplete="off"
+              required
+            ></textarea>
+            <button class="send-btn" type="submit" aria-label="Enviar missatge">
+              <span aria-hidden="true">➤</span>
+            </button>
+          </div>
         </form>
       </section>
     </main>
