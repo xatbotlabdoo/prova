@@ -1,6 +1,7 @@
 const chatForm = document.querySelector("#chat-form");
 const chatInput = document.querySelector("#chat-input");
 const chatMessages = document.querySelector("#chat-messages");
+const reasoningToggle = document.querySelector("#reasoning-toggle");
 const sendButton = chatForm.querySelector(".send-btn");
 const clearButton = document.querySelector("#clear-chat");
 const newChatButton = document.querySelector("#new-chat");
@@ -14,7 +15,6 @@ const messageSearchCount = document.querySelector("#message-search-count");
 const messageSearchPrev = document.querySelector("#message-search-prev");
 const messageSearchNext = document.querySelector("#message-search-next");
 const WORKER_URL = "https://labdoo.prova-labdoo.workers.dev";
-const REQUEST_TIMEOUT_MS = 120_000;
 const STORAGE_KEY = "labdoo-chat-conversations-v1";
 const welcomeText = "Escriu un missatge per començar.";
 const defaultTitle = "Nova conversa";
@@ -64,6 +64,7 @@ function loadConversations() {
       room: typeof item.room === "string" ? item.room : null,
       token: typeof item.token === "string" ? item.token : null,
       messagesHTML: typeof item.messagesHTML === "string" ? item.messagesHTML : "",
+      reasoningEnabled: typeof item.reasoningEnabled === "boolean" ? item.reasoningEnabled : true,
       updatedAt: Number(item.updatedAt) || Date.now(),
     }));
   } catch {
@@ -308,8 +309,6 @@ function showError(bubble, message, error) {
     detail = "El servei no està disponible ara mateix. Torna-ho a provar d’aquí a una estona.";
   } else if (error?.status === 401 || error?.status === 403) {
     detail = "No s’ha pogut validar la sessió de la conversa. Prova de crear-ne una de nova.";
-  } else if (error?.name === "TimeoutError") {
-    detail = "La resposta està trigant més del compte. Torna-ho a provar d’aquí a una estona.";
   } else if (error instanceof TypeError) {
     detail = "No s’ha pogut connectar amb el servei. Comprova la connexió a internet i torna-ho a provar.";
   }
@@ -328,32 +327,18 @@ function showError(bubble, message, error) {
 }
 
 async function post(path, data) {
-  const controller = new AbortController();
-  const timeoutId = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-  try {
-    const res = await fetch(`${WORKER_URL}${path}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(data),
-      signal: controller.signal,
-    });
-    const json = await res.json();
-    if (!res.ok) {
-      const error = new Error(json.error || "Request failed");
-      error.status = res.status;
-      throw error;
-    }
-    return json;
-  } catch (error) {
-    if (error.name === "AbortError") {
-      const timeoutError = new Error("Request timed out");
-      timeoutError.name = "TimeoutError";
-      throw timeoutError;
-    }
+  const res = await fetch(`${WORKER_URL}${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+  const json = await res.json();
+  if (!res.ok) {
+    const error = new Error(json.error || "Request failed");
+    error.status = res.status;
     throw error;
-  } finally {
-    window.clearTimeout(timeoutId);
   }
+  return json;
 }
 
 function ensureRoom() {
@@ -432,6 +417,7 @@ function sanitizeSavedMessages(markup) {
 
 function startConversationView(conversation) {
   roomReady = null;
+  updateReasoningToggle();
   chatMessages.replaceChildren();
   if (conversation.messagesHTML) {
     sanitizeSavedMessages(conversation.messagesHTML);
@@ -453,6 +439,7 @@ function createConversation() {
     room: null,
     token: null,
     messagesHTML: "",
+    reasoningEnabled: true,
     updatedAt: Date.now(),
   };
   conversations.unshift(conversation);
@@ -461,6 +448,16 @@ function createConversation() {
   chatInput.value = "";
   resizeInput();
   chatInput.focus();
+}
+
+function updateReasoningToggle() {
+  if (!reasoningToggle) return;
+  const conversation = getActiveConversation();
+  if (!conversation) return;
+  const enabled = conversation.reasoningEnabled;
+  reasoningToggle.textContent = `Raonament: ${enabled ? "activat" : "desactivat"}`;
+  reasoningToggle.setAttribute("aria-pressed", String(enabled));
+  reasoningToggle.title = `${enabled ? "Desactiva" : "Activa"} el raonament`;
 }
 
 function switchConversation(id) {
@@ -534,6 +531,7 @@ function setBusy(busy) {
   clearButton.disabled = busy;
   newChatButton.disabled = busy;
   chatInput.disabled = busy;
+  if (reasoningToggle) reasoningToggle.disabled = busy;
   exportButton.disabled = busy;
   renderConversationList();
   chatMessages.querySelectorAll(".suggestion-btn, .retry-btn").forEach((button) => {
@@ -566,6 +564,7 @@ async function sendMessage(message, reply = null) {
       question: message,
       room: conversation.room,
       roomtoken: conversation.token,
+      reasoningEnabled: conversation.reasoningEnabled,
     });
     showReply(replyBubble, last);
     addQuestionSuggestions(replyBubble, pickRandomQuestions(followUpQuestions));
@@ -655,6 +654,7 @@ function initialize() {
       room: null,
       token: null,
       messagesHTML: "",
+      reasoningEnabled: true,
       updatedAt: Date.now(),
     };
     conversations.push(first);
@@ -706,6 +706,15 @@ chatMessages.addEventListener("click", (event) => {
 newChatButton.addEventListener("click", createConversation);
 clearButton.addEventListener("click", clearCurrentConversation);
 exportButton.addEventListener("click", exportConversation);
+if (reasoningToggle) {
+  reasoningToggle.addEventListener("click", () => {
+    const conversation = getActiveConversation();
+    if (!conversation || isSending) return;
+    conversation.reasoningEnabled = !conversation.reasoningEnabled;
+    updateReasoningToggle();
+    saveConversations();
+  });
+}
 chatInput.addEventListener("input", resizeInput);
 chatInput.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
