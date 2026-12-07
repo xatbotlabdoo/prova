@@ -51,6 +51,7 @@ const allowedClasses = new Set([
   "ans", "msg", "message-error", "message-time", "suggestion-list", "suggestion-btn", "retry-btn",
   "typing-dots", "labdoo-card", "labdoo-title", "labdoo-text", "labdoo-list", "labdoo-subcard",
   "labdoo-subcard-title", "message-actions", "copy-response-btn",
+  "answer-choice-group", "answer-choice", "answer-input-group", "answer-input", "answer-submit",
 ]);
 const dangerousTags = new Set(["script", "style", "iframe", "object", "embed", "form"]);
 
@@ -254,12 +255,14 @@ function safeReplyFragment(html) {
       if (name === "class") {
         const classes = value.split(/\s+/).filter((className) => allowedClasses.has(className));
         if (classes.length) clean.className = classes.join(" ");
-      } else if (["title", "role", "aria-label", "aria-hidden", "datetime", "data-question", "viewbox", "fill", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin", "x", "y", "width", "height", "rx", "d"].includes(name)) {
+      } else if (["title", "role", "aria-label", "aria-hidden", "datetime", "data-question", "data-answer", "placeholder", "viewbox", "fill", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin", "x", "y", "width", "height", "rx", "d"].includes(name)) {
         clean.setAttribute(name === "viewbox" ? "viewBox" : name, value);
       } else if (tag === "button" && name === "type" && value === "button") {
         clean.type = "button";
       } else if (tag === "input" && name === "type" && value.toLowerCase() === "checkbox") {
         clean.type = "checkbox";
+      } else if (tag === "input" && name === "type" && value.toLowerCase() === "text") {
+        clean.type = "text";
       } else if (tag === "input" && ["checked", "disabled"].includes(name)) {
         clean.setAttribute(name, "");
       } else if (tag === "a" && name === "href") {
@@ -332,7 +335,19 @@ async function post(path, data) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data),
   });
-  const json = await res.json();
+  let json;
+  try {
+    json = await res.json();
+  } catch {
+    const error = new Error("El servei ha retornat una resposta invàlida.");
+    error.status = res.status;
+    throw error;
+  }
+  if (!json || typeof json !== "object" || Array.isArray(json)) {
+    const error = new Error("El servei ha retornat una resposta invàlida.");
+    error.status = res.status;
+    throw error;
+  }
   if (!res.ok) {
     const error = new Error(json.error || "Request failed");
     error.status = res.status;
@@ -343,8 +358,13 @@ async function post(path, data) {
 
 function ensureRoom() {
   const conversation = getActiveConversation();
+  if (conversation?.room && conversation.token) return Promise.resolve();
   if (!roomReady) {
     roomReady = post("/create", {}).then((result) => {
+      if (typeof result.room !== "string" || !result.room
+        || typeof result.token !== "string" || !result.token) {
+        throw new Error("El servei no ha pogut crear la conversa.");
+      }
       conversation.room = result.room;
       conversation.token = result.token;
       saveConversations();
@@ -534,9 +554,17 @@ function setBusy(busy) {
   if (reasoningToggle) reasoningToggle.disabled = busy;
   exportButton.disabled = busy;
   renderConversationList();
-  chatMessages.querySelectorAll(".suggestion-btn, .retry-btn").forEach((button) => {
+  chatMessages.querySelectorAll(".suggestion-btn, .retry-btn, .answer-choice, .answer-input, .answer-submit").forEach((button) => {
     button.disabled = busy;
   });
+}
+
+function sendAssistantAnswer(answer, controls) {
+  const message = answer.trim();
+  if (!message || isSending) return;
+  controls?.remove();
+  removeQuestionSuggestions();
+  void sendMessage(message);
 }
 
 async function sendMessage(message, reply = null) {
@@ -548,7 +576,7 @@ async function sendMessage(message, reply = null) {
     conversation.title = title.length > 34 ? `${title.slice(0, 34).trimEnd()}…` : title;
     updateConversationTitle();
   }
-  addMessage(message, "msg");
+  if (!reply) addMessage(message, "msg");
   const replyBubble = reply || addTypingMessage();
   if (reply) {
     reply.classList.remove("message-error");
@@ -560,13 +588,16 @@ async function sendMessage(message, reply = null) {
 
   try {
     await ensureRoom();
-    const { last } = await post("/answer", {
+    const result = await post("/answer", {
       question: message,
       room: conversation.room,
       roomtoken: conversation.token,
       reasoningEnabled: conversation.reasoningEnabled,
     });
-    showReply(replyBubble, last);
+    if (typeof result.last !== "string" || !result.last.trim()) {
+      throw new Error("El servei no ha retornat cap resposta.");
+    }
+    showReply(replyBubble, result.last);
     addQuestionSuggestions(replyBubble, pickRandomQuestions(followUpQuestions));
   } catch (error) {
     showError(replyBubble, message, error);
@@ -697,10 +728,29 @@ chatMessages.addEventListener("click", (event) => {
     void sendMessage(retryButton.dataset.question, retryButton.closest(".ans"));
     return;
   }
+  const answerChoice = event.target.closest(".answer-choice");
+  if (answerChoice && !isSending) {
+    sendAssistantAnswer(answerChoice.dataset.answer || answerChoice.textContent, answerChoice.closest(".answer-choice-group"));
+    return;
+  }
+  const answerSubmit = event.target.closest(".answer-submit");
+  if (answerSubmit && !isSending) {
+    const group = answerSubmit.closest(".answer-input-group");
+    const input = group?.querySelector(".answer-input");
+    if (input) sendAssistantAnswer(input.value, group);
+    return;
+  }
   const suggestion = event.target.closest(".suggestion-btn");
   if (!suggestion || isSending) return;
   chatInput.value = suggestion.dataset.question;
   chatForm.requestSubmit();
+});
+chatMessages.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" || event.isComposing || !event.target.matches(".answer-input")) return;
+  event.preventDefault();
+  const group = event.target.closest(".answer-input-group");
+  const submit = group?.querySelector(".answer-submit");
+  if (submit && !isSending) submit.click();
 });
 
 newChatButton.addEventListener("click", createConversation);
