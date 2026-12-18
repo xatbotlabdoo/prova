@@ -356,6 +356,84 @@ async function post(path, data) {
   return json;
 }
 
+async function streamAnswer(data, bubble) {
+  bubble.replaceChildren();
+  const res = await fetch(`${WORKER_URL}/answer`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+  if (!res.ok) {
+    let message = "El servei no ha pogut generar la resposta.";
+    try {
+      const json = await res.json();
+      if (typeof json.error === "string") message = json.error;
+    } catch {}
+    const error = new Error(message);
+    error.status = res.status;
+    throw error;
+  }
+  if (!res.body) throw new Error("El servei no suporta la resposta en temps real.");
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let answer = "";
+  let done = false;
+  let renderTimer = null;
+
+  const renderPartialAnswer = () => {
+    renderTimer = null;
+    bubble.replaceChildren(safeReplyFragment(answer));
+    if (isNearLatest()) chatMessages.scrollTop = chatMessages.scrollHeight;
+  };
+
+  const schedulePartialAnswer = () => {
+    if (renderTimer === null) {
+      renderTimer = window.setTimeout(renderPartialAnswer, 50);
+    }
+  };
+
+  const consumeFrame = (frame) => {
+    for (const line of frame.split(/\r?\n/)) {
+      if (!line.startsWith("data:")) continue;
+      const payload = line.slice(5).trim();
+      if (payload === "[DONE]") {
+        done = true;
+        return;
+      }
+      const event = JSON.parse(payload);
+      if (typeof event.error === "string") throw new Error(event.error);
+      if (typeof event.delta === "string") {
+        answer += event.delta;
+        schedulePartialAnswer();
+      }
+    }
+  };
+
+  while (!done) {
+    const { value, done: streamDone } = await reader.read();
+    if (streamDone) break;
+    buffer += decoder.decode(value, { stream: true });
+    const frames = buffer.split(/\r?\n\r?\n/);
+    buffer = frames.pop() || "";
+    frames.forEach(consumeFrame);
+  }
+  if (!answer.trim()) throw new Error("El servei no ha retornat cap resposta.");
+
+  if (renderTimer !== null) {
+    window.clearTimeout(renderTimer);
+  }
+  bubble.removeAttribute("role");
+  bubble.removeAttribute("aria-label");
+  bubble.replaceChildren(safeReplyFragment(answer));
+  addTimestamp(bubble);
+  addCopyButton(bubble);
+  updateMessageSearch();
+  if (isNearLatest()) scrollToLatest();
+  return answer;
+}
+
 function ensureRoom() {
   const conversation = getActiveConversation();
   if (conversation?.room && conversation.token) return Promise.resolve();
@@ -588,16 +666,12 @@ async function sendMessage(message, reply = null) {
 
   try {
     await ensureRoom();
-    const result = await post("/answer", {
+    await streamAnswer({
       question: message,
       room: conversation.room,
       roomtoken: conversation.token,
       reasoningEnabled: conversation.reasoningEnabled,
-    });
-    if (typeof result.last !== "string" || !result.last.trim()) {
-      throw new Error("El servei no ha retornat cap resposta.");
-    }
-    showReply(replyBubble, result.last);
+    }, replyBubble);
     addQuestionSuggestions(replyBubble, pickRandomQuestions(followUpQuestions));
   } catch (error) {
     showError(replyBubble, message, error);
