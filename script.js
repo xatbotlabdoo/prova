@@ -357,7 +357,6 @@ async function post(path, data) {
 }
 
 async function streamAnswer(data, bubble) {
-  bubble.replaceChildren();
   const res = await fetch(`${WORKER_URL}/answer`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -405,8 +404,16 @@ async function streamAnswer(data, bubble) {
       const event = JSON.parse(payload);
       if (typeof event.error === "string") throw new Error(event.error);
       if (typeof event.delta === "string") {
+        const isFirstDelta = !answer;
         answer += event.delta;
-        schedulePartialAnswer();
+        if (isFirstDelta) {
+          bubble.removeAttribute("role");
+          bubble.removeAttribute("aria-label");
+          bubble.replaceChildren(safeReplyFragment(answer));
+          if (isNearLatest()) chatMessages.scrollTop = chatMessages.scrollHeight;
+        } else {
+          schedulePartialAnswer();
+        }
       }
     }
   };
